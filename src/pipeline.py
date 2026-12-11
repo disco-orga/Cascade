@@ -4,6 +4,8 @@ from services.mqtt_bridge import Ros2ToMqtt, MqttToRos2
 from backends.expeca import ExpecaBackend, ExpecaNode
 from backends.docker_backend import DockerBackend
 
+topics_expeca = {"/test/input": "/robot/test"}
+topics_local = {"/robot/test": "/test/output"},
 
 # EXPECA deployment
 remote = Cluster(
@@ -22,7 +24,7 @@ remote.add(Mosquitto(
 
 sender = Ros2ToMqtt(
     broker_host="mosquitto",
-    topics={"/test/input": "/robot/test"},
+    topics=topics_expeca,
 )
 
 sender.depends_on("mosquitto")
@@ -49,7 +51,7 @@ local.reserve_node("node")
 
 local.add(MqttToRos2(
     broker_host=broker_ip,
-    topics={"/robot/test": "/test/output"},
+    topics=topics_local
 ))
 
 local.run()
