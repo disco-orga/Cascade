@@ -5,7 +5,7 @@ from backends.expeca import ExpecaBackend, ExpecaNode
 from backends.docker_backend import DockerBackend
 
 topics_expeca = {"/test/input": "/robot/test"}
-topics_local = {"/robot/test": "/test/output"},
+topics_local = {"/robot/test": "/test/output"}
 
 # EXPECA deployment
 remote = Cluster(
