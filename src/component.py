@@ -22,12 +22,14 @@ class Component:
             redeploy=True,
             env={},
             upload_hosts=True,
-            entrypoint=None
+            entrypoint=None,
+            public=False
     ):
         """
         Initialize a Component.
         """
         
+        self.public = public
         self.fetch_image = fetch_image
         self.env = env
         self.entrypoint = entrypoint

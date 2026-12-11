@@ -13,6 +13,11 @@ class Backend(ABC):
         pass
 
     @abstractmethod
+    def resolve_public_ip(self, name):
+        """Return the public IP associated with a component, or None."""
+        pass
+
+    @abstractmethod
     def resolve_name(self, name):
         """Return the ip address associated to name, None otherwise"""
 

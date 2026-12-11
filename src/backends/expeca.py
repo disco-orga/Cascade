@@ -4,6 +4,8 @@ import shutil
 import yaml
 import tempfile
 import threading
+import json
+import secrets
 
 from pathlib import Path
 from dataclasses import dataclass
@@ -43,6 +45,8 @@ class ExpecaNodeAllocated:
 
 class ExpecaBackend(Backend):
     def __init__(self, network_name="disco-net"):
+        self.public_ips = {}
+        self.public_ip_lock = threading.Lock()
         self.network_name = network_name
         self.nodes = {}
         self.allocated_nodes = []
@@ -52,6 +56,9 @@ class ExpecaBackend(Backend):
         self.orchestrator = None
         self.orchestrator_lock = threading.Lock()
 
+    def resolve_public_ip(self, name):
+        return self.public_ips.get(self.format_name(name))
+
     def format_name(self, name):
         return name.replace("_", "")
 
@@ -60,6 +67,71 @@ class ExpecaBackend(Backend):
             debug("Command failed", operation=operation, result=result)
             raise RuntimeError(f"{operation} failed:\n{result['output']}")
         return result
+
+    def get_interface_ip(self, wrapper, interface):
+        result = chi.container.execute(
+            wrapper.uuid,
+            f"ip -j -4 addr show dev {shlex.quote(interface)}",
+        )
+
+        if result["exit_code"] != 0:
+            return None
+
+        for device in json.loads(result["output"]):
+            for addr in device.get("addr_info", []):
+                if addr.get("scope") == "global":
+                    return addr["local"]
+
+        return None
+
+    def configure_public_network(self, node, kwargs):
+        ips = chi.expeca.get_available_publicips()
+
+        if not ips:
+            raise RuntimeError("No public IP available")
+
+        public_ip = ips[0]
+
+        interfaces = next(iter(
+            chi.expeca.get_worker_interfaces(
+                node.worker_name
+            ).values()
+        ))
+
+        available = [
+            name
+            for name, info in interfaces.items()
+            if not info["connections"]
+        ]
+
+        if not available:
+            raise RuntimeError(
+                f"No available interface on {node.worker_name}"
+            )
+
+        network = chi.network.get_network("serverpublic")
+
+        kwargs["nets"] = [
+            {"network": network["id"]}
+        ]
+
+        kwargs["labels"].update({
+            "networks.1.interface": available[0],
+            "networks.1.ip": f"{public_ip}/27",
+        })
+
+        kwargs["environment"]["GATEWAY_IP"] = "130.237.11.97"
+
+        kwargs["environment"]["PASS"] = secrets.token_urlsafe(32)
+
+        debug(
+            "Public network selected",
+            worker=node.worker_name,
+            ip=public_ip,
+            interface=available[0],
+        )
+
+        return public_ip
 
     def resolve_name(self, name):
         name = self.format_name(name)
@@ -218,20 +290,15 @@ class ExpecaBackend(Backend):
             time.sleep(0.5)
         raise RuntimeError(f"Timed out waiting for '{container.name}' to be deleted.")
 
-    def register_host(self, container):
-        debug("Waiting for container IP", name=container.name, uuid=container.uuid)
-        deadline = time.monotonic() + 30
-        while time.monotonic() < deadline:
-            container = chi.container.get_container(container.uuid)
-            if container is not None and container.addresses:
-                break
-            time.sleep(0.5)
-        else:
-            raise RuntimeError(f"Container '{container.name}' has no assigned IP address after 30 seconds.")
+    def register_host(self, wrapper):
+        ip = self.get_interface_ip(wrapper, "eth0")
 
-        network_id = next(iter(container.addresses))
-        ip = container.addresses[network_id][0]["addr"]
-        self.add_host(container.name, ip)
+        if ip is None:
+            raise RuntimeError(
+                f"No internal IP assigned to {wrapper.name}"
+            )
+
+        self.add_host(wrapper.name, ip)
 
     def upload(self, container, src, dst):
         src = Path(src)
@@ -476,15 +543,26 @@ class ExpecaBackend(Backend):
             wrapper=wrapper.name,
         )
 
-    def setup_wrapper_network(self, wrapper):
+    def setup_wrapper_network(self, wrapper, public=False):
         debug("Configuring wrapper network", wrapper=wrapper.name)
+
+        if public:
+            command = (
+                "ip route replace 192.168.108.0/24 "
+                "via 169.254.1.1 dev eth0"
+            )
+        else:
+            command = (
+                "ip route replace default "
+                "via 169.254.1.1 dev eth0"
+            )
 
         result = chi.container.execute(
             wrapper.uuid,
-            "ip route replace default via 169.254.1.1 dev eth0",
+            command,
         )
 
-        self.check(result, "Configure wrapper default route")
+        self.check(result, "Configure wrapper network")
 
         debug("Wrapper network configured", wrapper=wrapper.name)
 
@@ -507,6 +585,24 @@ class ExpecaBackend(Backend):
 
                 time.sleep(min(2 ** attempt, 10))
 
+
+    def register_public_ip(self, wrapper):
+        ip = self.get_interface_ip(wrapper, "net1")
+
+        if ip is None:
+            raise RuntimeError(
+                f"No public IP assigned to {wrapper.name}"
+            )
+
+        self.public_ips[self.format_name(wrapper.name)] = ip
+
+        debug(
+            "Registered public IP",
+            name=wrapper.name,
+            ip=ip,
+        )
+
+        return ip
 
     def deploy(self, component, node, register_host=True):
         reservation_id = self.allocated(node.worker_name).reservation_id
@@ -553,16 +649,19 @@ class ExpecaBackend(Backend):
         debug("Creating wrapper", name=name)
 
         try:
-            wrapper = self.create_wrapper_with_retry(kwargs)
+            if component.public:
+                with self.public_ip_lock:
+                    self.configure_public_network(node, kwargs)
+                    wrapper = self.create_wrapper_with_retry(kwargs)
+            else:
+                wrapper = self.create_wrapper_with_retry(kwargs)
+
             debug("Wrapper creation returned", name=name, uuid=wrapper.uuid)
             
-            chi.container.wait_for_active(wrapper.uuid)
-            debug("Wrapper became ACTIVE", name=name, uuid=wrapper.uuid)
-
             self.wait_for_docker(wrapper)
             debug("Wrapper's docker daemon is ready", name=name, uuid=wrapper.uuid)
 
-            self.setup_wrapper_network(wrapper)
+            self.setup_wrapper_network(wrapper, public=component.public)
             debug("Wrapper's network is setup", name=name, uuid=wrapper.uuid)
             
         except Exception as e:
@@ -571,6 +670,10 @@ class ExpecaBackend(Backend):
 
         if register_host:
             self.register_host(wrapper)
+
+
+        if component.public:
+            self.register_public_ip(wrapper)
 
         for src, dst in component.mounting.items():
             self.upload(wrapper, src, dst)

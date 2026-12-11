@@ -215,3 +215,6 @@ class Cluster:
 
     def get_comp(self, name):
         return self.components[name]
+
+    def resolve_public_ip(self, name):
+        return self.backend.resolve_public_ip(name)

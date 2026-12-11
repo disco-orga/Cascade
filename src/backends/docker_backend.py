@@ -138,3 +138,6 @@ class DockerBackend(Backend):
             raise RuntimeError(
                 f"Docker API error while deploying '{name}': {e.explanation}"
             ) from e
+
+    def resolve_public_ip(self, name):
+        return None
