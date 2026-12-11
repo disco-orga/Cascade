@@ -44,7 +44,8 @@ class ExpecaNodeAllocated:
 
 
 class ExpecaBackend(Backend):
-    def __init__(self, network_name="disco-net"):
+    def __init__(self, network_name="disco-net", host_network=True):
+        self.host_network = host_network
         self.public_ips = {}
         self.public_ip_lock = threading.Lock()
         self.network_name = network_name
@@ -483,7 +484,17 @@ class ExpecaBackend(Backend):
                 for name, ip in self.hosts.items()
             }
 
-        if component.ports:
+        if self.host_network:
+            service["network_mode"] = "host"
+
+            for host, container in component.ports.items():
+                if host != container:
+                    raise RuntimeError(
+                        f"Port translation {host}:{container} "
+                        "is incompatible with host networking"
+                    )
+
+        elif component.ports:
             service["ports"] = [
                 f"{host}:{container}"
                 for host, container in component.ports.items()
@@ -680,6 +691,4 @@ class ExpecaBackend(Backend):
 
         self.launch_container(component, wrapper)
 
-        return wrapper
-
-    
+        return wrapper    

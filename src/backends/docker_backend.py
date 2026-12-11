@@ -81,9 +81,7 @@ class DockerBackend(Backend):
         image = component.get_image()
         entrypoint = component.entrypoint
         
-        command = None
-        if component.command is not None:
-            command = " ".join(component.command)
+        command=component.command
 
         ports = component.ports
 
